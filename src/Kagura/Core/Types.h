@@ -38,4 +38,12 @@ namespace Kagura::Core
         RequestId ownerRequest{ kInvalidRequestId };
         std::chrono::steady_clock::time_point expiresAt{};
     };
+
+    struct CompatExpiration
+    {
+        SceneHandle scene{ kInvalidSceneHandle };
+        std::uint32_t generation{ 0 };
+        RequestId request{ kInvalidRequestId };
+        CompatThreadId compatThreadId{ kInvalidCompatThreadId };
+    };
 }

@@ -1,5 +1,9 @@
 #include "Kagura/Core/ReservationTable.h"
 
+#include "Kagura/Core/ReservationClock.h"
+#include "Kagura/Core/ReservationValidation.h"
+#include "Kagura/Core/ThreadContext.h"
+
 namespace Kagura::Core
 {
     ReservationTable& ReservationTable::GetSingleton()
@@ -8,21 +12,20 @@ namespace Kagura::Core
         return table;
     }
 
-    std::chrono::milliseconds ReservationTable::ReservationTimeout()
-    {
-        // P+ Making 30 秒。設定化は P2 以降。
-        return std::chrono::seconds(30);
-    }
-
     void ReservationTable::ResetForLoad()
     {
+        AssertGameThread();
         _compatSlots = {};
         _actors.clear();
     }
 
     CompatThreadId ReservationTable::TryAcquireCompatSlot(SceneHandle scene, std::uint32_t generation, RequestId request)
     {
-        const auto now = std::chrono::steady_clock::now();
+        AssertGameThread();
+        if (!IsValidSceneHandle(scene) || !IsValidGeneration(generation) || !IsValidRequestId(request))
+            return kInvalidCompatThreadId;
+
+        const auto now = SteadyNow();
         TickExpirations();
 
         for (CompatThreadId i = 0; i < kCompatSlotCount; ++i) {
@@ -39,11 +42,22 @@ namespace Kagura::Core
         return kInvalidCompatThreadId;
     }
 
-    void ReservationTable::ReleaseCompatSlot(CompatThreadId tid)
+    bool ReservationTable::ReleaseCompatSlot(CompatThreadId tid, SceneHandle scene, std::uint32_t generation,
+        RequestId request)
     {
-        if (tid < 0 || tid >= kCompatSlotCount)
-            return;
-        _compatSlots[static_cast<std::size_t>(tid)] = {};
+        AssertGameThread();
+        if (!IsValidCompatThreadId(tid) || !IsValidSceneHandle(scene) || !IsValidGeneration(generation) ||
+            !IsValidRequestId(request))
+            return false;
+
+        auto& slot = _compatSlots[static_cast<std::size_t>(tid)];
+        if (!slot.inUse)
+            return true;
+        if (slot.ownerScene != scene || slot.ownerGeneration != generation || slot.ownerRequest != request)
+            return false;
+
+        slot = {};
+        return true;
     }
 
     bool ReservationTable::TryReserveActor(RE::Actor* actor, SceneHandle scene, std::uint32_t generation, EntryKind entry,
@@ -51,22 +65,33 @@ namespace Kagura::Core
     {
         if (!actor)
             return false;
-        const auto formId = actor->GetFormID();
-        if (IsActorReservedByOther(formId, scene, generation))
+        return TryReserveActorByFormId(actor->GetFormID(), scene, generation, entry, compatThreadId);
+    }
+
+    bool ReservationTable::TryReserveActorByFormId(RE::FormID actorFormId, SceneHandle scene, std::uint32_t generation,
+        EntryKind entry, CompatThreadId compatThreadId)
+    {
+        AssertGameThread();
+        if (!IsValidActorFormId(actorFormId) || !IsValidSceneHandle(scene) || !IsValidGeneration(generation) ||
+            !IsValidCompatThreadId(compatThreadId))
             return false;
 
-        for (auto& row : _actors) {
-            if (row.actorFormId != formId)
-                continue;
-            row.ownerScene = scene;
-            row.ownerGeneration = generation;
-            row.entry = entry;
-            row.compatThreadId = compatThreadId;
-            return true;
+        const auto slot = GetCompatSlot(compatThreadId);
+        if (!slot || !slot->inUse || slot->ownerScene != scene || slot->ownerGeneration != generation)
+            return false;
+
+        if (const auto existing = FindActor(actorFormId)) {
+            if (existing->ownerScene == scene && existing->ownerGeneration == generation &&
+                existing->entry == entry && existing->compatThreadId == compatThreadId)
+                return true;
+            return false;
         }
 
+        if (IsActorReservedByOther(actorFormId, scene, generation))
+            return false;
+
         _actors.push_back(ActorReservation{
-            .actorFormId = formId,
+            .actorFormId = actorFormId,
             .ownerScene = scene,
             .ownerGeneration = generation,
             .entry = entry,
@@ -75,13 +100,25 @@ namespace Kagura::Core
         return true;
     }
 
-    void ReservationTable::ReleaseActor(RE::FormID actorFormId)
+    bool ReservationTable::ReleaseActor(RE::FormID actorFormId, SceneHandle scene, std::uint32_t generation)
     {
-        std::erase_if(_actors, [actorFormId](const ActorReservation& row) { return row.actorFormId == actorFormId; });
+        AssertGameThread();
+        if (!IsValidActorFormId(actorFormId) || !IsValidSceneHandle(scene) || !IsValidGeneration(generation))
+            return false;
+
+        const auto before = _actors.size();
+        std::erase_if(_actors, [&](const ActorReservation& row) {
+            return row.actorFormId == actorFormId && row.ownerScene == scene && row.ownerGeneration == generation;
+        });
+        return _actors.size() != before;
     }
 
     void ReservationTable::ReleaseScene(SceneHandle scene, std::uint32_t generation)
     {
+        AssertGameThread();
+        if (!IsValidSceneHandle(scene) || !IsValidGeneration(generation))
+            return;
+
         for (CompatThreadId i = 0; i < kCompatSlotCount; ++i) {
             auto& slot = _compatSlots[static_cast<std::size_t>(i)];
             if (slot.inUse && slot.ownerScene == scene && slot.ownerGeneration == generation)
@@ -89,6 +126,14 @@ namespace Kagura::Core
         }
         std::erase_if(_actors, [scene, generation](const ActorReservation& row) {
             return row.ownerScene == scene && row.ownerGeneration == generation;
+        });
+    }
+
+    void ReservationTable::ReleaseActorsForCompatSession(SceneHandle scene, std::uint32_t generation,
+        CompatThreadId compatThreadId)
+    {
+        std::erase_if(_actors, [&](const ActorReservation& row) {
+            return row.ownerScene == scene && row.ownerGeneration == generation && row.compatThreadId == compatThreadId;
         });
     }
 
@@ -111,15 +156,43 @@ namespace Kagura::Core
 
     void ReservationTable::TickExpirations()
     {
-        const auto now = std::chrono::steady_clock::now();
-        for (auto& slot : _compatSlots) {
-            if (!slot.inUse)
+        CollectAndReleaseExpiredCompatSlots();
+    }
+
+    std::vector<CompatExpiration> ReservationTable::CollectAndReleaseExpiredCompatSlots()
+    {
+        AssertGameThread();
+        std::vector<CompatExpiration> expired;
+        const auto now = SteadyNow();
+
+        for (CompatThreadId i = 0; i < kCompatSlotCount; ++i) {
+            auto& slot = _compatSlots[static_cast<std::size_t>(i)];
+            if (!slot.inUse || now < slot.expiresAt)
                 continue;
-            if (now < slot.expiresAt)
-                continue;
-            logger::warn("Kagura: compat slot expired (scene {} gen {} request {})", slot.ownerScene, slot.ownerGeneration,
-                slot.ownerRequest);
-            ReleaseScene(slot.ownerScene, slot.ownerGeneration);
+
+            const auto scene = slot.ownerScene;
+            const auto generation = slot.ownerGeneration;
+            const auto request = slot.ownerRequest;
+
+            logger::warn("Kagura: compat slot expired (scene {} gen {} request {})", scene, generation, request);
+
+            expired.push_back(CompatExpiration{
+                .scene = scene,
+                .generation = generation,
+                .request = request,
+                .compatThreadId = i,
+            });
+
+            ReleaseActorsForCompatSession(scene, generation, i);
+            slot = {};
         }
+        return expired;
+    }
+
+    std::optional<CompatSlot> ReservationTable::GetCompatSlot(CompatThreadId tid) const
+    {
+        if (!IsValidCompatThreadId(tid))
+            return std::nullopt;
+        return _compatSlots[static_cast<std::size_t>(tid)];
     }
 }

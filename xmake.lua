@@ -379,6 +379,28 @@ task_end()
 
 includes("@builtin/xpack")
 
+target("KaguraReservationTableTests")
+    set_kind("binary")
+    set_default(false)
+    set_languages("cxx23")
+    add_deps("commonlibsse")
+    add_defines("KAGURA_UNIT_TEST", "NOMINMAX")
+    add_includedirs("src")
+    add_files(
+        "tests/kagura/ReservationTableTests.cpp",
+        "src/Kagura/Core/ReservationTable.cpp",
+        "src/Kagura/Core/ReservationClock.cpp",
+        "src/Kagura/Core/ReservationValidation.cpp",
+        "src/Kagura/Core/ThreadContext.cpp")
+    add_headerfiles("src/Kagura/Core/*.h")
+    set_runtimes("MD")
+    if is_mode("debug") then
+        add_defines("DEBUG")
+    else
+        add_defines("NDEBUG")
+    end
+target_end()
+
 xpack("SexLab")
     set_formats("zip")
     set_extension(".7z")

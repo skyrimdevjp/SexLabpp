@@ -16,18 +16,23 @@ namespace Kagura::Core
 
         void ResetForLoad();
 
-        // 互換 NewThread: Actor 未定で枠だけ取る。空きがなければ kInvalidCompatThreadId。
         CompatThreadId TryAcquireCompatSlot(SceneHandle scene, std::uint32_t generation, RequestId request);
 
-        void ReleaseCompatSlot(CompatThreadId tid);
+        // 所有者・世代が一致するときだけ枠を解放する。不一致は false（枠は変更しない）。
+        bool ReleaseCompatSlot(CompatThreadId tid, SceneHandle scene, std::uint32_t generation, RequestId request);
 
-        // AddActor 相当: 即時検証は呼び出し側。ここは占有のみ。成功 false = 既に予約済み等。
         bool TryReserveActor(RE::Actor* actor, SceneHandle scene, std::uint32_t generation, EntryKind entry,
             CompatThreadId compatThreadId);
 
-        void ReleaseActor(RE::FormID actorFormId);
+        bool TryReserveActorByFormId(RE::FormID actorFormId, SceneHandle scene, std::uint32_t generation, EntryKind entry,
+            CompatThreadId compatThreadId);
+
+        // 所有者・世代が一致するときだけ Actor 占有を解放する。
+        bool ReleaseActor(RE::FormID actorFormId, SceneHandle scene, std::uint32_t generation);
 
         void ReleaseScene(SceneHandle scene, std::uint32_t generation);
+
+        std::vector<CompatExpiration> CollectAndReleaseExpiredCompatSlots();
 
         std::optional<ActorReservation> FindActor(RE::FormID actorFormId) const;
 
@@ -35,10 +40,12 @@ namespace Kagura::Core
 
         void TickExpirations();
 
+        [[nodiscard]] std::optional<CompatSlot> GetCompatSlot(CompatThreadId tid) const;
+
       private:
         ReservationTable() = default;
 
-        static std::chrono::milliseconds ReservationTimeout();
+        void ReleaseActorsForCompatSession(SceneHandle scene, std::uint32_t generation, CompatThreadId compatThreadId);
 
         std::array<CompatSlot, kCompatSlotCount> _compatSlots{};
         std::vector<ActorReservation> _actors;
