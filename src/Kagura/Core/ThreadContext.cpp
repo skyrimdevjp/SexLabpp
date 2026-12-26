@@ -19,20 +19,15 @@ namespace Kagura::Core
     bool IsGameThread() noexcept
     {
         const auto bound = g_gameThread.load(std::memory_order_acquire);
-        if (bound == std::thread::id{}) {
-            return true;
-        }
+        if (bound == std::thread::id{})
+            return false;
         return bound == std::this_thread::get_id();
     }
 
     void AssertGameThread() noexcept
     {
 #ifndef KAGURA_UNIT_TEST
-        const auto bound = g_gameThread.load(std::memory_order_acquire);
-        if (bound == std::thread::id{}) {
-            return;
-        }
-        assert(bound == std::this_thread::get_id() && "Kagura reservation table must run on the game thread");
+        assert(IsGameThread() && "Kagura reservation table must run on the game thread");
 #endif
     }
 }

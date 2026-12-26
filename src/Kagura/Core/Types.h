@@ -9,13 +9,14 @@
 
 namespace Kagura::Core
 {
-    // シーン・要求ハンドルは v3 §9.5 のとおり 31bit 正の整数を想定。0 は無効。
     using SceneHandle = std::uint32_t;
     using RequestId = std::uint32_t;
     using CompatThreadId = int;
+    using OwnershipEpoch = std::uint32_t;
 
     constexpr SceneHandle kInvalidSceneHandle = 0;
     constexpr RequestId kInvalidRequestId = 0;
+    constexpr OwnershipEpoch kInvalidOwnershipEpoch = 0;
     constexpr CompatThreadId kCompatSlotCount = 15;
     constexpr CompatThreadId kInvalidCompatThreadId = -1;
 
@@ -26,11 +27,18 @@ namespace Kagura::Core
         NativeApi,
     };
 
+    struct AcquiredCompatSlot
+    {
+        CompatThreadId compatThreadId{ kInvalidCompatThreadId };
+        OwnershipEpoch ownershipEpoch{ kInvalidOwnershipEpoch };
+    };
+
     struct ActorReservation
     {
         RE::FormID actorFormId{ 0 };
         SceneHandle ownerScene{ kInvalidSceneHandle };
         std::uint32_t ownerGeneration{ 0 };
+        OwnershipEpoch ownershipEpoch{ kInvalidOwnershipEpoch };
         EntryKind entry{ EntryKind::None };
         CompatThreadId compatThreadId{ kInvalidCompatThreadId };
     };
@@ -38,8 +46,7 @@ namespace Kagura::Core
     struct CompatSlot
     {
         bool inUse{ false };
-        bool expired{ false };
-        std::uint32_t tableEpoch{ 0 };
+        OwnershipEpoch ownershipEpoch{ kInvalidOwnershipEpoch };
         SceneHandle ownerScene{ kInvalidSceneHandle };
         std::uint32_t ownerGeneration{ 0 };
         RequestId ownerRequest{ kInvalidRequestId };
@@ -52,5 +59,6 @@ namespace Kagura::Core
         std::uint32_t generation{ 0 };
         RequestId request{ kInvalidRequestId };
         CompatThreadId compatThreadId{ kInvalidCompatThreadId };
+        OwnershipEpoch ownershipEpoch{ kInvalidOwnershipEpoch };
     };
 }

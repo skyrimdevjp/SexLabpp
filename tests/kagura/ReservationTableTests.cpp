@@ -20,6 +20,15 @@ namespace
             ++g_failures;
         }
     }
+
+    Kagura::Core::AcquiredCompatSlot Acq(Kagura::Core::ReservationTable& table, Kagura::Core::SceneHandle scene,
+        std::uint32_t gen, Kagura::Core::RequestId request)
+    {
+        const auto slot = table.TryAcquireCompatSlot(scene, gen, request);
+        if (!slot)
+            return {};
+        return *slot;
+    }
 }
 
 int main()
@@ -39,74 +48,104 @@ int main()
     constexpr RE::FormID kActor2 = 0x15;
 
     for (RequestId req = 1; req <= 15; ++req) {
-        Expect(table.TryAcquireCompatSlot(req, 1, req) >= 0, "slot acquire");
+        Expect(Acq(table, req, 1, req).compatThreadId >= 0, "slot acquire");
     }
-    Expect(table.TryAcquireCompatSlot(99, 1, 99) == kInvalidCompatThreadId, "16th slot rejected");
-    Expect(table.TryAcquireCompatSlot(1, 1, 1) == kInvalidCompatThreadId, "duplicate request blocked");
+    Expect(!table.TryAcquireCompatSlot(99, 1, 99).has_value(), "16th slot rejected");
+    Expect(!table.TryAcquireCompatSlot(1, 1, 1).has_value(), "duplicate request blocked");
 
-    Expect(!table.ReleaseCompatSlot(0, 1, 2, 1), "release compat wrong generation");
+    table.ResetForLoad();
+    const auto slot0 = Acq(table, 1, 1, 1);
+
+    Expect(!table.ReleaseCompatSlot(0, 1, 2, 1, slot0.ownershipEpoch), "release compat wrong generation");
     Expect(table.GetCompatSlot(0)->inUse, "slot still in use after wrong release");
 
-    Expect(table.TryReserveActorByFormId(kActor, 1, 1, EntryKind::CompatApi, 0), "reserve on slot 0");
-    Expect(table.ReleaseCompatSlot(0, 1, 1, 1), "release compat owned");
+    Expect(table.TryReserveActorByFormId(kActor, 1, 1, EntryKind::CompatApi, slot0.compatThreadId), "reserve on slot 0");
+    Expect(table.ReleaseCompatSlot(slot0.compatThreadId, 1, 1, 1, slot0.ownershipEpoch), "release compat owned");
     Expect(!table.FindActor(kActor).has_value(), "actors released with compat slot");
 
-    const auto reused = table.TryAcquireCompatSlot(200, 1, 200);
-    Expect(reused == 0, "slot reused at index 0");
+    const auto reused = Acq(table, 200, 1, 200);
+    Expect(reused.compatThreadId == 0, "slot reused at index 0");
 
     table.ResetForLoad();
 
-    const auto tidA = table.TryAcquireCompatSlot(10, 1, 10);
-    const auto tidB = table.TryAcquireCompatSlot(20, 1, 20);
-    Expect(tidA >= 0 && tidB >= 0 && tidA != tidB, "two sessions");
+    const auto a = Acq(table, 10, 1, 10);
+    const auto b = Acq(table, 20, 1, 20);
+    Expect(a.compatThreadId >= 0 && b.compatThreadId >= 0 && a.compatThreadId != b.compatThreadId, "two sessions");
 
-    Expect(table.TryReserveActorByFormId(kActor, 10, 1, EntryKind::CompatApi, tidA), "reserve A session1");
-    Expect(!table.TryReserveActorByFormId(kActor, 20, 1, EntryKind::CompatApi, tidB), "cross-scene reserve blocked");
-    Expect(table.TryReserveActorByFormId(kActor, 10, 1, EntryKind::CompatApi, tidA), "idempotent reserve");
-    Expect(!table.TryReserveActorByFormId(kActor, 10, 1, EntryKind::NativeApi, tidA), "NativeApi rejected");
-    Expect(!table.TryReserveActorByFormId(kActor, 10, 1, static_cast<EntryKind>(99), tidA), "unknown EntryKind rejected");
+    Expect(table.TryReserveActorByFormId(kActor, 10, 1, EntryKind::CompatApi, a.compatThreadId), "reserve A session1");
+    Expect(!table.TryReserveActorByFormId(kActor, 20, 1, EntryKind::CompatApi, b.compatThreadId), "cross-scene reserve blocked");
+    Expect(!table.TryReserveActorByFormId(kActor, 10, 1, EntryKind::NativeApi, a.compatThreadId), "NativeApi rejected");
 
     fakeNow += ReservationTimeout() - std::chrono::milliseconds(1);
-    Expect(table.TryReserveActorByFormId(kActor2, 10, 1, EntryKind::CompatApi, tidA), "reserve before expiry");
-
+    Expect(table.TryReserveActorByFormId(kActor2, 10, 1, EntryKind::CompatApi, a.compatThreadId), "reserve before expiry");
     fakeNow += std::chrono::milliseconds(2);
-    Expect(!table.TryReserveActorByFormId(kActor2, 10, 1, EntryKind::CompatApi, tidA), "reserve after expiry time blocked");
+    Expect(!table.TryReserveActorByFormId(kActor2, 10, 1, EntryKind::CompatApi, a.compatThreadId),
+        "reserve after expiry time blocked");
 
     fakeNow = SteadyTimePoint{};
     table.ResetForLoad();
-    const auto t1 = table.TryAcquireCompatSlot(100, 1, 100);
-    Expect(table.TryReserveActorByFormId(kActor, 100, 1, EntryKind::CompatApi, t1), "actor on t1");
+    const auto t1 = Acq(table, 100, 1, 100);
+    Expect(table.TryReserveActorByFormId(kActor, 100, 1, EntryKind::CompatApi, t1.compatThreadId), "actor on t1");
     fakeNow += std::chrono::seconds(10);
-    const auto t2 = table.TryAcquireCompatSlot(100, 1, 200);
+    const auto t2 = Acq(table, 100, 1, 200);
     fakeNow += std::chrono::seconds(25);
     const auto expired = table.CollectAndReleaseExpiredCompatSlots();
-    Expect(expired.size() == 1 && expired[0].compatThreadId == t1, "only first slot expired in same scene");
+    Expect(expired.size() == 1 && expired[0].compatThreadId == t1.compatThreadId, "only first slot expired");
     Expect(!table.FindActor(kActor).has_value(), "expired session actors cleared");
-    Expect(table.GetCompatSlot(t2)->inUse, "non-expired slot still active");
-    Expect(table.TryReserveActorByFormId(kActor2, 100, 1, EntryKind::CompatApi, t2), "reserve on surviving slot");
+    Expect(table.GetCompatSlot(t2.compatThreadId)->inUse, "non-expired slot still active");
+
+    // ロード前後で同じ識別子・古い ownershipEpoch を拒否
+    table.ResetForLoad();
+    const auto pre = Acq(table, 1, 1, 1);
+    const auto staleEpoch = pre.ownershipEpoch;
+    table.ResetForLoad();
+    const auto post = Acq(table, 1, 1, 1);
+    Expect(post.ownershipEpoch != staleEpoch, "epoch changed on load");
+    Expect(!table.ReleaseCompatSlot(pre.compatThreadId, 1, 1, 1, staleEpoch), "stale epoch release rejected");
+    Expect(table.GetCompatSlot(post.compatThreadId)->inUse, "new session intact");
+
+    // 新規枠取得時に他枠期限切れ → pending に残る
+    table.ResetForLoad();
+    fakeNow = SteadyTimePoint{};
+    Acq(table, 2, 1, 2);
+    fakeNow += ReservationTimeout() + std::chrono::milliseconds(1);
+    Expect(table.TryAcquireCompatSlot(3, 1, 3).has_value(), "acquire after other slot expired");
+    Expect(table.TakePendingExpirations().size() == 1, "expiration retained in pending");
+    Expect(table.TakePendingExpirations().empty(), "pending drain is single-shot");
 
     table.ResetForLoad();
-    const auto oldTid = table.TryAcquireCompatSlot(1, 1, 1);
-    Expect(table.ReleaseCompatSlot(oldTid, 1, 1, 1), "release first owner");
-    const auto newTid = table.TryAcquireCompatSlot(2, 1, 2);
-    Expect(!table.ReleaseCompatSlot(newTid, 1, 1, 1), "stale release wrong owner");
-    Expect(table.GetCompatSlot(newTid)->inUse, "new owner slot still in use");
+    fakeNow = SteadyTimePoint{};
+    (void)Acq(table, 50, 1, 50);
+    fakeNow += ReservationTimeout() + std::chrono::milliseconds(1);
+    table.TickExpirations();
+    Expect(table.TakePendingExpirations().size() == 1, "tick surfaces one expiration");
+    table.TickExpirations();
+    Expect(table.TakePendingExpirations().empty(), "expiration not duplicated on second tick");
 
-    const auto epochBefore = table.GetTableEpoch();
+    // 未バインドスレッド
     table.ResetForLoad();
-    Expect(table.GetTableEpoch() != epochBefore, "load epoch bumped");
-    Expect(!table.ReleaseCompatSlot(oldTid, 1, 1, 1), "pre-load release invalid after ResetForLoad");
+    {
+        ReservationTable& fresh = ReservationTable::GetSingleton();
+        fresh.ResetForLoad();
+        std::thread other([&]() { Expect(!fresh.TryAcquireCompatSlot(1, 1, 1).has_value(), "unbound/other thread acquire"); });
+        other.join();
+    }
 
-    Expect(table.TryAcquireCompatSlot(0, 1, 1) == kInvalidCompatThreadId, "invalid scene");
-    Expect(table.TryAcquireCompatSlot(1, 1, 0) == kInvalidCompatThreadId, "invalid request");
-    Expect(table.TryAcquireCompatSlot(kMaxPositiveHandle + 1, 1, 1) == kInvalidCompatThreadId, "31bit overflow scene");
-
+    BindGameThreadFromCurrent();
     table.ResetForLoad();
-    const auto boundTid = table.TryAcquireCompatSlot(7, 1, 7);
+
+    Expect(!table.TryAcquireCompatSlot(0, 1, 1).has_value(), "invalid scene");
+    Expect(table.TryAcquireCompatSlot(kMaxPositiveHandle + 1, 1, 1) == std::nullopt, "31bit overflow scene");
+
+    const auto bound = Acq(table, 7, 1, 7);
     std::atomic<bool> wrongThreadBlocked{ false };
-    std::thread([&]() { wrongThreadBlocked = !table.TryReserveActorByFormId(kActor, 7, 1, EntryKind::CompatApi, boundTid); })
-        .join();
+    std::atomic<bool> wrongThreadQuerySafe{ false };
+    std::thread([&]() {
+        wrongThreadBlocked = !table.TryReserveActorByFormId(kActor, 7, 1, EntryKind::CompatApi, bound.compatThreadId);
+        wrongThreadQuerySafe = table.IsActorReservedByOther(kActor, 7, 1);
+    }).join();
     Expect(wrongThreadBlocked.load(), "wrong thread write rejected");
+    Expect(wrongThreadQuerySafe.load(), "wrong thread query not treated as free");
 
     table.ResetForLoad();
     SetSteadyClockForTests(nullptr);

@@ -4,13 +4,15 @@
 
 | 順序 | SKSE / co-save | Kagura（S0/S1） |
 |------|----------------|-----------------|
-| Revert（ロード直前の巻き戻し） | `Serialization::Serialize::RevertCallback` | `Kagura::Shutdown()` → `ReservationTable::ResetForLoad()`（**tableEpoch 増加・全枠クリア**） |
+| Revert（ロード直前の巻き戻し） | `Serialization::Serialize::RevertCallback`（**ゲームスレッド**） | `Kagura::Shutdown()` → `ResetForLoad()`（**ownershipEpoch 発行値が無効化**） |
 | 適用後 | フォーム・セーブデータが載る | 占有表は co-save に保存しない |
 | `kDataLoaded` | ゲームデータ利用可能 | `Kagura::Init()` → **ゲームスレッド束縛** → `ResetForLoad()`（再度 epoch 更新・空の占有表） |
 | `kPostLoadGame` | SexLabpp 既存処理 | S0/S1 では占有表に追加操作なし |
 | 新規ゲーム | Revert → Load → `kDataLoaded` の通常経路 | 上記と同じ |
 
-**Revert と `kDataLoaded` の両方で `ResetForLoad` が走る**のは意図的です。Revert でロード前の遅延解放が効かないよう **tableEpoch** を進め、`kDataLoaded` でプレイ開始時にクリーンな表にします。
+**Revert と `kDataLoaded` の両方で `ResetForLoad` が走る**のは意図的です。解放 API は **`TryAcquireCompatSlot` で受け取った `ownershipEpoch`** を必須とし、ロード後に同じ scene/gen/request/tid でも古い epoch では変更できません。
+
+期限切れは `CollectAndReleaseExpiredCompatSlots` / `TickExpirations` 経由で **`TakePendingExpirations` まで保持**（捨てない・重複登録しない）。
 
 ## S0/S1 で行わないこと
 

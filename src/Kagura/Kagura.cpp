@@ -13,6 +13,10 @@ namespace Kagura
 
     void Shutdown()
     {
+        if (!Core::IsGameThread()) {
+            logger::critical("Kagura::Shutdown called off game thread — reset skipped");
+            return;
+        }
         Core::ReservationTable::GetSingleton().ResetForLoad();
     }
 }
