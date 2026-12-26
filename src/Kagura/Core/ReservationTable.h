@@ -2,13 +2,13 @@
 
 #include "Kagura/Core/Types.h"
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <vector>
 
 namespace Kagura::Core
 {
-    // v3 §9.3: 互換枠 15 と Actor 占有。P1 S1。ゲームスレッドから呼ぶ想定。
     class ReservationTable
     {
       public:
@@ -18,7 +18,6 @@ namespace Kagura::Core
 
         CompatThreadId TryAcquireCompatSlot(SceneHandle scene, std::uint32_t generation, RequestId request);
 
-        // 所有者・世代が一致するときだけ枠を解放する。不一致は false（枠は変更しない）。
         bool ReleaseCompatSlot(CompatThreadId tid, SceneHandle scene, std::uint32_t generation, RequestId request);
 
         bool TryReserveActor(RE::Actor* actor, SceneHandle scene, std::uint32_t generation, EntryKind entry,
@@ -27,7 +26,6 @@ namespace Kagura::Core
         bool TryReserveActorByFormId(RE::FormID actorFormId, SceneHandle scene, std::uint32_t generation, EntryKind entry,
             CompatThreadId compatThreadId);
 
-        // 所有者・世代が一致するときだけ Actor 占有を解放する。
         bool ReleaseActor(RE::FormID actorFormId, SceneHandle scene, std::uint32_t generation);
 
         void ReleaseScene(SceneHandle scene, std::uint32_t generation);
@@ -42,11 +40,23 @@ namespace Kagura::Core
 
         [[nodiscard]] std::optional<CompatSlot> GetCompatSlot(CompatThreadId tid) const;
 
+        [[nodiscard]] std::uint32_t GetTableEpoch() const noexcept { return _tableEpoch; }
+
       private:
         ReservationTable() = default;
 
+        [[nodiscard]] bool MatchesSlotOwner(const CompatSlot& slot, SceneHandle scene, std::uint32_t generation,
+            RequestId request) const noexcept;
+
+        [[nodiscard]] bool IsSlotActiveForReservation(const CompatSlot& slot) const noexcept;
+
+        [[nodiscard]] bool HasActiveSlotForRequest(RequestId request) const noexcept;
+
+        bool EndCompatSession(CompatThreadId tid, SceneHandle scene, std::uint32_t generation, RequestId request);
+
         void ReleaseActorsForCompatSession(SceneHandle scene, std::uint32_t generation, CompatThreadId compatThreadId);
 
+        std::uint32_t _tableEpoch{ 1 };
         std::array<CompatSlot, kCompatSlotCount> _compatSlots{};
         std::vector<ActorReservation> _actors;
     };

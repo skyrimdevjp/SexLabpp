@@ -391,7 +391,8 @@ target("KaguraReservationTableTests")
         "src/Kagura/Core/ReservationTable.cpp",
         "src/Kagura/Core/ReservationClock.cpp",
         "src/Kagura/Core/ReservationValidation.cpp",
-        "src/Kagura/Core/ThreadContext.cpp")
+        "src/Kagura/Core/ThreadContext.cpp",
+        "src/Kagura/Core/EntryKindContract.cpp")
     add_headerfiles("src/Kagura/Core/*.h")
     set_runtimes("MD")
     if is_mode("debug") then

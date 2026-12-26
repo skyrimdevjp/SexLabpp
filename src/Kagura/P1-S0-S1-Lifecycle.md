@@ -1,20 +1,32 @@
-# Kagura P1 S0/S1 — Load / Revert / Init（`シーン進行のC++化計画.md` 4.4 との関係）
+# Kagura P1 S0/S1 — Load / Revert / Init
 
-## 責務（本 PR の範囲）
+## イベントと責務
 
-| 順序 | イベント | Kagura の処理 |
-|------|----------|----------------|
-| 1 | `Serialization::Serialize::RevertCallback` | `Kagura::Shutdown()` → `ReservationTable::ResetForLoad()` |
-| 2 | セーブデータ適用・フォーム再構築 | （S0/S1 では co-save に占有表は書かない） |
-| 3 | `SKSE::MessagingInterface::kDataLoaded` | `Kagura::Init()` → ゲームスレッド ID を束縛 → `ResetForLoad()` |
+| 順序 | SKSE / co-save | Kagura（S0/S1） |
+|------|----------------|-----------------|
+| Revert（ロード直前の巻き戻し） | `Serialization::Serialize::RevertCallback` | `Kagura::Shutdown()` → `ReservationTable::ResetForLoad()`（**tableEpoch 増加・全枠クリア**） |
+| 適用後 | フォーム・セーブデータが載る | 占有表は co-save に保存しない |
+| `kDataLoaded` | ゲームデータ利用可能 | `Kagura::Init()` → **ゲームスレッド束縛** → `ResetForLoad()`（再度 epoch 更新・空の占有表） |
+| `kPostLoadGame` | SexLabpp 既存処理 | S0/S1 では占有表に追加操作なし |
+| 新規ゲーム | Revert → Load → `kDataLoaded` の通常経路 | 上記と同じ |
 
-## S0/S1 で**やらない**こと（4.4 のうち P2 以降）
+**Revert と `kDataLoaded` の両方で `ResetForLoad` が走る**のは意図的です。Revert でロード前の遅延解放が効かないよう **tableEpoch** を進め、`kDataLoaded` でプレイ開始時にクリーンな表にします。
 
-- `Thread::Instance::DestroyAll()` の Revert への追加（生 `RE::Actor*` の Instance 破棄）
+## S0/S1 で行わないこと
+
+- `Thread::Instance::DestroyAll()` の Revert 追加（`シーン進行のC++化計画.md` 4.4 — **P2 以降**）
 - co-save への占有表シリアライズ
-- Papyrus からの直接 API 呼び出し（将来は `SKSE::GetTaskInterface()->AddTask` でゲームスレッドに寄せる）
+- Papyrus から占有表への直接アクセス（**ゲームスレッドの `AddTask` 経由** — 接続は S2 以降）
 
-## スレッド境界
+## EntryKind（互換 15 枠）
 
-- **占有表・互換枠**: ゲーム（メイン）スレッドのみ（`Core::BindGameThreadFromCurrent` / `AssertGameThread`）。
-- **Papyrus VM**: S0/S1 では占有表に触れない。接続時はタスクキュー経由とする（PR #1 第5項）。
+| 値 | S0/S1 |
+|----|--------|
+| `CompatApi` | 互換枠経由の Actor 予約のみ許可 |
+| `NativeApi` | **拒否**（Native 経路は 15 枠非依存。S2 以降で実装） |
+| `None` / 未知 | **拒否**（状態変更なし） |
+
+## 期限切れ
+
+- `CollectAndReleaseExpiredCompatSlots()` が **通知ベクトルを返す**（捨てない契約）。呼び出し側は S2 でキュー処理へ接続予定。
+- 期限切れ枠は Actor を解放し、枠インデックスを再利用可能にする。同一 `SceneHandle` で別 `RequestId` の非期限枠は巻き込まない。

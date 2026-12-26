@@ -1,6 +1,11 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
+
+#ifdef KAGURA_UNIT_TEST
+#include "Kagura/Core/UnitTestStubs.h"
+#endif
 
 namespace Kagura::Core
 {
@@ -33,6 +38,8 @@ namespace Kagura::Core
     struct CompatSlot
     {
         bool inUse{ false };
+        bool expired{ false };
+        std::uint32_t tableEpoch{ 0 };
         SceneHandle ownerScene{ kInvalidSceneHandle };
         std::uint32_t ownerGeneration{ 0 };
         RequestId ownerRequest{ kInvalidRequestId };

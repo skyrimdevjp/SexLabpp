@@ -4,12 +4,12 @@ namespace Kagura::Core
 {
     bool IsValidSceneHandle(SceneHandle scene) noexcept
     {
-        return scene != kInvalidSceneHandle;
+        return scene != kInvalidSceneHandle && scene <= kMaxPositiveHandle;
     }
 
     bool IsValidRequestId(RequestId request) noexcept
     {
-        return request != kInvalidRequestId;
+        return request != kInvalidRequestId && request <= kMaxPositiveHandle;
     }
 
     bool IsValidGeneration(std::uint32_t generation) noexcept
