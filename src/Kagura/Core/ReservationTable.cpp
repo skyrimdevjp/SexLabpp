@@ -59,6 +59,14 @@ namespace Kagura::Core
         }
     }
 
+    OwnershipEpoch ReservationTable::AllocateOwnershipEpoch() noexcept
+    {
+        ++_tableEpoch;
+        if (_tableEpoch == 0)
+            _tableEpoch = 1;
+        return _tableEpoch;
+    }
+
     void ReservationTable::ResetForLoad()
     {
         if (!IsGameThread()) {
@@ -68,9 +76,7 @@ namespace Kagura::Core
             return;
         }
 
-        ++_tableEpoch;
-        if (_tableEpoch == 0)
-            _tableEpoch = 1;
+        (void)AllocateOwnershipEpoch();
 
         _compatSlots = {};
         _actors.clear();
@@ -97,7 +103,7 @@ namespace Kagura::Core
             if (slot.inUse)
                 continue;
 
-            const OwnershipEpoch issuedEpoch = _tableEpoch;
+            const OwnershipEpoch issuedEpoch = AllocateOwnershipEpoch();
             slot = {};
             slot.inUse = true;
             slot.ownershipEpoch = issuedEpoch;

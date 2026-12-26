@@ -66,7 +66,9 @@ namespace Kagura::Core
         void ReleaseActorsForCompatSession(SceneHandle scene, std::uint32_t generation, CompatThreadId compatThreadId,
             OwnershipEpoch ownershipEpoch);
 
-        OwnershipEpoch _tableEpoch{ 1 };
+        [[nodiscard]] OwnershipEpoch AllocateOwnershipEpoch() noexcept;
+
+        OwnershipEpoch _tableEpoch{ 0 };
         std::array<CompatSlot, kCompatSlotCount> _compatSlots{};
         std::vector<ActorReservation> _actors;
         std::vector<CompatExpiration> _pendingExpirations;

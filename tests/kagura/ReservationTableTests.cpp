@@ -104,6 +104,17 @@ int main()
     Expect(!table.ReleaseCompatSlot(pre.compatThreadId, 1, 1, 1, staleEpoch), "stale epoch release rejected");
     Expect(table.GetCompatSlot(post.compatThreadId)->inUse, "new session intact");
 
+    // 同一ロード内の再取得 — 古いトークンでの解放拒否
+    table.ResetForLoad();
+    const auto round1 = Acq(table, 1, 1, 1);
+    const auto token1 = round1.ownershipEpoch;
+    Expect(table.ReleaseCompatSlot(round1.compatThreadId, 1, 1, 1, token1), "release after first acquire");
+    const auto round2 = Acq(table, 1, 1, 1);
+    Expect(round2.compatThreadId == round1.compatThreadId, "slot index reused");
+    Expect(round2.ownershipEpoch != token1, "new token on re-acquire");
+    Expect(!table.ReleaseCompatSlot(round1.compatThreadId, 1, 1, 1, token1), "stale release same load rejected");
+    Expect(table.GetCompatSlot(round2.compatThreadId)->inUse, "re-acquired session intact");
+
     // 新規枠取得時に他枠期限切れ → pending に残る
     table.ResetForLoad();
     fakeNow = SteadyTimePoint{};
